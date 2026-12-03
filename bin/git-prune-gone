@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# git prune-gone: delete local branches whose upstream was deleted on the remote.
+#   git prune-gone        delete merged branches (safe, uses -d)
+#   git prune-gone -n     dry run: show what would be deleted
+#   git prune-gone -f     force-delete even unmerged branches (uses -D)
+
+dry=0 flag=-d deleted=0 skipped=0 failed=0
+
+for arg in "$@"; do
+  case $arg in
+    -n|--dry-run) dry=1 ;;
+    -f|--force)   flag=-D ;;
+    -h|--help)    echo "usage: git prune-gone [-n|--dry-run] [-f|--force]"; exit 0 ;;
+    *)            echo "git prune-gone: unknown option '$arg'" >&2; exit 2 ;;
+  esac
+done
+
+git rev-parse --git-dir >/dev/null 2>&1 || {
+  echo "✗ $(pwd) is not inside a git repository." >&2
+  exit 1
+}
+echo "→ Fetching and pruning remote-tracking branches..."
+git fetch --all --prune || exit
+
+current=$(git symbolic-ref --quiet --short HEAD)
+gone=$(git for-each-ref --format='%(refname:short)%09%(upstream:track)' refs/heads \
+       | awk -F'\t' '$2 == "[gone]" { print $1 }')
+
+if [ -z "$gone" ]; then
+  echo "✓ No local branches with a deleted upstream."
+  exit 0
+fi
+
+echo "→ Local branches whose upstream is gone:"
+while IFS= read -r b; do
+  info=$(git log -1 --format='%h %s (%cr)' "$b")
+  if [ "$b" = "$current" ]; then
+    printf '  ⚠ skip     %-30s currently checked out\n' "$b"
+    skipped=$((skipped + 1))
+  elif [ $dry -eq 1 ]; then
+    printf '  • would delete %-26s %s\n' "$b" "$info"
+  elif git branch $flag "$b" >/dev/null 2>&1; then
+    printf '  ✗ deleted  %-30s %s\n' "$b" "$info"
+    deleted=$((deleted + 1))
+  else
+    printf '  ! kept     %-30s not fully merged (use -f to force)\n' "$b"
+    failed=$((failed + 1))
+  fi
+done <<< "$gone"
+
+[ $dry -eq 1 ] && { echo "Dry run, nothing deleted."; exit 0; }
+echo "Done: $deleted deleted, $failed kept (unmerged), $skipped skipped."
